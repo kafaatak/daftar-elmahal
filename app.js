@@ -30,6 +30,9 @@ function toast(m){var t=document.getElementById('toast');t.textContent=m;t.class
 function $(s){return document.querySelector(s);}
 function val(id){var e=document.getElementById(id);return e?e.value:'';}
 
+var MQ=window.matchMedia('(min-width:900px)');
+function desk(){return MQ.matches;}
+function noteStrip(){return '<div class="note"><span>بياناتك محفوظة على هذا الجهاز فقط (مفيش مزامنة تلقائية)</span><button data-act="dataNote">التفاصيل</button></div>';}
 var TITLES={sell:'بيع جديد',products:'المنتجات والمخزن',buy:'شراء من مورد',customers:'العملاء والديون',report:'التقرير'};
 var UNITS=['قطعة','كيلو','جرام','لتر','علبة','كرتونة','دستة','متر','شريط','زجاجة'];
 
@@ -38,7 +41,7 @@ function render(){
   $('#screenTitle').textContent=TITLES[tab];
   [].forEach.call(document.querySelectorAll('#tabs button'),function(b){b.classList.toggle('on',b.dataset.tab===tab);});
   var f={sell:vSell,products:vProducts,buy:vBuy,customers:vCustomers,report:vReport}[tab];
-  $('#app').innerHTML=f();
+  $('#app').innerHTML=noteStrip()+f();
 }
 
 /* ---------- Products ---------- */
@@ -52,6 +55,7 @@ function prodList(){
   var l=db.products.filter(function(p){return !s||p.name.indexOf(s)>-1;});
   if(!db.products.length)return '<div class="empty">لسه مفيش منتجات.<br>اضغط «إضافة منتج» وابدأ.</div>';
   if(!l.length)return '<div class="empty">مفيش نتيجة</div>';
+  if(desk())return '<table class="tbl"><thead><tr><th>المنتج</th><th>سعر الشراء</th><th>سعر البيع</th><th>المخزون</th><th>الوحدة</th><th>حد التنبيه</th><th>الحالة</th></tr></thead><tbody>'+l.map(function(p){return '<tr data-act="editProd" data-id="'+p.id+'"><td><b>'+esc(p.name)+'</b></td><td>'+fmt(p.buy)+' ج</td><td>'+fmt(p.sell)+' ج</td><td><b>'+fmt(p.qty)+'</b></td><td>'+esc(p.unit)+'</td><td>'+fmt(p.min)+'</td><td>'+(stockBadge(p)||'<span class="badge">متوفر</span>')+'</td></tr>';}).join('')+'</tbody></table>';
   return l.map(function(p){return '<div class="item" data-act="editProd" data-id="'+p.id+'"><div class="row sp"><div class="nm">'+esc(p.name)+'</div>'+stockBadge(p)+'</div>'+
    '<div class="row sp mut"><span>شراء: '+fmt(p.buy)+' ج</span><span>بيع: <b style="color:#1b2a24">'+fmt(p.sell)+' ج</b></span><span>المخزون: <b style="color:#1b2a24">'+fmt(p.qty)+' '+esc(p.unit)+'</b></span></div></div>';}).join('');
 }
@@ -93,7 +97,7 @@ function sellList(){
    (p.qty>0?'<button class="btn sm" data-act="addCart" data-id="'+p.id+'">+ أضف</button>':'<span class="badge out">خلصان</span>')+'</div>';}).join('');
 }
 function cartHtml(){
-  if(!cart.length)return '';
+  if(!cart.length)return desk()?'<div class="card empty">الفاتورة فاضية.<br>اختار أصناف من القائمة علشان تبدأ بيع.</div>':'';
   return '<div class="card"><h2>الفاتورة الحالية</h2>'+cart.map(function(l){var p=prod(l.pid);
    return '<div class="row" style="margin-bottom:10px"><div class="grow"><div class="nm">'+esc(p.name)+'</div><div class="mut">'+fmt(p.sell)+' × '+fmt(l.qty)+' = <b>'+fmt(p.sell*l.qty)+'</b> ج</div></div>'+
    '<div class="qty"><button data-act="qm" data-id="'+l.pid+'">−</button><input data-chg="cq" data-id="'+l.pid+'" inputmode="decimal" value="'+l.qty+'"><button data-act="qp" data-id="'+l.pid+'">+</button></div></div>';}).join('')+
@@ -101,8 +105,7 @@ function cartHtml(){
    '<div class="row"><button class="btn" data-act="checkout">إتمام البيع</button><button class="btn red sm" data-act="clearCart">مسح</button></div></div>';
 }
 function vSell(){
-  var h=cartHtml();
-  h+='<input class="search" id="sSell" placeholder="ابحث عن منتج" value="'+esc(q.sell)+'"><div id="slist">'+sellList()+'</div>';
+  var h='<div class="sg"><div class="sg-cart">'+cartHtml()+'</div><div class="sg-list"><input class="search" id="sSell" placeholder="ابحث عن منتج" value="'+esc(q.sell)+'"><div id="slist">'+sellList()+'</div></div></div>';
   h+=salesHistory();
   return h;
 }
@@ -182,7 +185,8 @@ function shareInv(id){
 
 /* ---------- Buy ---------- */
 function bTotal(){return bcart.reduce(function(s,l){return s+l.qty*l.cost;},0);}
-function vBuy(){
+function vBuy(){return '<div class="narrow">'+vBuy0()+'</div>';}
+function vBuy0(){
   if(!db.products.length)return '<div class="empty">ضيف منتجاتك الأول من تبويب «المنتجات».</div>';
   var h='<div class="card"><label style="margin-top:0">اسم المورد</label><input id="bSup" placeholder="مثال: شركة النور" value="'+esc(bsupplier)+'"></div>';
   h+='<div class="card"><label style="margin-top:0">أضف صنف وارد</label><select id="bPick" data-chg="bPick"><option value="">اختار المنتج</option>'+db.products.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+'</option>';}).join('')+'</select></div>';
@@ -264,10 +268,12 @@ function vReport(){
    '<div class="stat wide"><span class="mut">ربح الشهر (البيع − تكلفة الشراء)</span><b id="rProfit">'+money(pm)+'</b></div>'+
    '<div class="stat"><span class="mut">قيمة المخزون (بسعر الشراء)</span><b style="font-size:20px">'+money(stockVal)+'</b></div>'+
    '<div class="stat neg"><span class="mut">ديون العملاء</span><b style="font-size:20px">'+money(debts)+'</b></div></div>';
+  h+='<div class="rgrid">';
   h+='<div class="card"><h2>منتجات قربت تخلص</h2>'+(low.length?low.map(function(p){return '<div class="row sp" style="margin-bottom:8px"><span>'+esc(p.name)+'</span><span class="badge '+(p.qty<=0?'out':'low')+'">'+(p.qty<=0?'خلصان':'باقي '+fmt(p.qty)+' '+esc(p.unit))+'</span></div>';}).join(''):'<div class="mut">كل المنتجات كميتها كويسة</div>')+'</div>';
   h+='<div class="card"><h2>إعدادات المحل</h2><label style="margin-top:0">اسم المحل (يظهر في الفاتورة)</label><input id="shopName" value="'+esc(db.shop.name)+'">'+
    '<label>رقم تليفون المحل</label><input id="shopPhone" inputmode="tel" value="'+esc(db.shop.phone)+'"><div style="height:10px"></div><button class="btn" data-act="saveShop">حفظ</button></div>';
-  h+='<div class="card"><h2>نسخة احتياطية</h2><div class="mut">بياناتك محفوظة على جهازك فقط. خد نسخة احتياطية من وقت للتاني.</div><div style="height:10px"></div><div class="grid2"><button class="btn sec" data-act="backup">حفظ نسخة</button><button class="btn sec" data-act="restore">استرجاع نسخة</button></div><input type="file" id="rfile" accept=".json,application/json" style="display:none"></div>';
+  h+='<div class="card"><h2>نسخة احتياطية</h2><div class="mut">بياناتك محفوظة على هذا الجهاز وهذا المتصفح فقط، ومفيش مزامنة تلقائية. لنقلها لموبايل أو كمبيوتر تاني: اضغط «حفظ نسخة»، ابعت الملف للجهاز التاني، وهناك اضغط «استرجاع نسخة».</div><div style="height:10px"></div><div class="grid2"><button class="btn sec" data-act="backup">حفظ نسخة</button><button class="btn sec" data-act="restore">استرجاع نسخة</button></div><input type="file" id="rfile" accept=".json,application/json" style="display:none"></div>';
+  h+='</div>';
   return h;
 }
 function backup(){
@@ -286,6 +292,8 @@ document.addEventListener('click',function(e){
   var a=t.dataset.act,id=t.dataset.id;
   switch(a){
     case 'closeSheet':closeSheet();break;
+    case 'dataNote':openSheet('<h2>أين بياناتك؟</h2><div style="line-height:1.9">بياناتك (المنتجات والفواتير والعملاء) محفوظة <b>على هذا الجهاز وهذا المتصفح فقط</b>. مفيش سيرفر ومفيش مزامنة تلقائية.<br><br>لو غيّرت الموبايل أو مسحت بيانات المتصفح، البيانات بتضيع إلا لو حفظت نسخة احتياطية.<br><br><b>لنقل بياناتك لجهاز تاني (موبايل أو كمبيوتر):</b><br>١. من شاشة التقرير اضغط «حفظ نسخة».<br>٢. ابعت الملف للجهاز التاني (واتساب مثلاً).<br>٣. هناك افتح التطبيق واضغط «استرجاع نسخة» واختار الملف.</div><div style="height:14px"></div><button class="btn" data-act="goBackup">فتح النسخة الاحتياطية</button><div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>');break;
+    case 'goBackup':closeSheet();tab='report';render();window.scrollTo(0,0);break;
     case 'newProd':openSheet(prodForm());break;
     case 'editProd':openSheet(prodForm(prod(id)));break;
     case 'saveProd':saveProd(id);break;
@@ -332,5 +340,6 @@ document.addEventListener('input',function(e){
   else if(t.id==='sCust'){q.customers=t.value;$('#clist').innerHTML=custList();}
   else if(t.id==='bSup'){bsupplier=t.value;}
 });
+if(MQ.addEventListener)MQ.addEventListener('change',function(){render();});
 render();
 })();
