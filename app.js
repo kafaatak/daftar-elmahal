@@ -9,10 +9,29 @@ var bsupplier='';
 var q={sell:'',products:'',customers:''};
 
 function load(){
-  try{var s=localStorage.getItem(KEY);if(s){var d=JSON.parse(s);if(d&&d.products)return d;}}catch(e){}
-  return {shop:{name:'',phone:''},products:[],customers:[],sales:[],purchases:[],payments:[],seq:1,pseq:1};
+  var d=null;
+  try{var s=localStorage.getItem(KEY);if(s){var p=JSON.parse(s);if(p&&p.products)d=p;}}catch(e){}
+  if(!d)d={shop:{name:'',phone:''},products:[],customers:[],sales:[],purchases:[],payments:[],seq:1,pseq:1};
+  migrate(d);return d;
 }
-function save(){try{localStorage.setItem(KEY,JSON.stringify(db));}catch(e){toast('تعذر الحفظ: مساحة التخزين ممتلئة');}}
+function creditDelta(d,cid){var x=0;d.sales.forEach(function(s){if(s.customerId===cid&&s.due>0)x+=s.due;});d.payments.forEach(function(p){if(p.customerId===cid)x-=p.amount;});(d.settlements||[]).forEach(function(s){if(s.customerId===cid)x-=s.before;});(d.carryovers||[]).forEach(function(z){if(z.customerId===cid)x+=z.amount;});return r2(x);}
+function migrate(d){
+  d.products=d.products||[];d.customers=d.customers||[];d.sales=d.sales||[];d.purchases=d.purchases||[];d.payments=d.payments||[];d.settlements=d.settlements||[];d.carryovers=d.carryovers||[];
+  d.customers.forEach(function(c){
+    if(typeof c.openBal!=='number'){c.openBal=r2(c.balance-creditDelta(d,c.id));c.openDate=null;}
+  });
+  return d;
+}
+function recalcAll(){db.customers.forEach(function(c){c.balance=r2((c.openBal||0)+creditDelta(db,c.id));});}
+var META_KEY='daftar_meta_v1';
+function save(){
+  recalcAll();
+  try{localStorage.setItem(KEY,JSON.stringify(db));}catch(e){toast('تعذر الحفظ: مساحة التخزين ممتلئة');}
+  if(hasData()){var m=getMeta();if(!m.firstDataAt){m.firstDataAt=Date.now();saveMeta(m);}}
+}
+function getMeta(){try{var s=localStorage.getItem(META_KEY);if(s){var m=JSON.parse(s);if(m&&typeof m==='object')return m;}}catch(e){}return {};}
+function saveMeta(m){try{localStorage.setItem(META_KEY,JSON.stringify(m));}catch(e){}}
+function hasData(){return !!(db.products.length||db.sales.length||db.customers.length||db.purchases.length||db.payments.length);}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function num(v){
@@ -32,7 +51,18 @@ function val(id){var e=document.getElementById(id);return e?e.value:'';}
 
 var MQ=window.matchMedia('(min-width:900px)');
 function desk(){return MQ.matches;}
-function noteStrip(){return '<div class="note"><span>بياناتك محفوظة على هذا الجهاز فقط (مفيش مزامنة تلقائية)</span><button data-act="dataNote">التفاصيل</button></div>';}
+var DAY=86400000,REMIND_DAYS=7;
+function daysSince(ts){return ts?Math.floor((Date.now()-ts)/DAY):0;}
+function agoTxt(ts){var d=daysSince(ts);if(d<=0)return 'النهاردة';if(d===1)return 'امبارح';return 'من '+fmt(d)+' يوم';}
+function noteStrip(){
+  var m=getMeta(),last=m.lastBackupAt||0;
+  if(hasData()&&!m.firstDataAt){m.firstDataAt=Date.now();saveMeta(m);}
+  if(!hasData())return '<div class="note"><span>البيانات بتتحفظ على الجهاز ده بس (مفيش مزامنة تلقائية)</span><button data-act="dataNote">التفاصيل</button></div>';
+  if(!last&&daysSince(m.firstDataAt||Date.now())>=1)return '<div class="note warn"><span>لسه ما حفظتش نسخة من بياناتك</span><button data-act="goBackup">احفظ نسخة</button></div>';
+  if(last&&daysSince(last)>=REMIND_DAYS)return '<div class="note warn"><span>آخر تصدير كان '+agoTxt(last)+' — الأفضل تحفظ واحدة</span><button data-act="goBackup">احفظ نسخة</button></div>';
+  if(last)return '<div class="note"><span>آخر تصدير للنسخة: '+agoTxt(last)+'</span><button data-act="goBackup">نسخة</button></div>';
+  return '<div class="note"><span>بياناتك محفوظة على هذا الجهاز فقط (مفيش مزامنة تلقائية)</span><button data-act="dataNote">التفاصيل</button></div>';
+}
 var TITLES={sell:'بيع جديد',products:'المنتجات والمخزن',buy:'شراء من مورد',customers:'العملاء والديون',report:'التقرير'};
 var UNITS=['قطعة','كيلو','جرام','لتر','علبة','كرتونة','دستة','متر','شريط','زجاجة'];
 
@@ -148,7 +178,6 @@ function confirmSale(){
   var items=cart.map(function(l){var p=prod(l.pid);p.qty=r2(p.qty-l.qty);return {pid:p.id,name:p.name,unit:p.unit,qty:l.qty,price:p.sell,cost:p.buy};});
   var c=cid?cust(cid):null;
   var s={id:uid(),no:db.seq++,ts:Date.now(),customerId:cid||null,customerName:c?c.name:'',items:items,total:t,paid:paid,due:due};
-  if(c&&due>0)c.balance=r2(c.balance+due);
   db.sales.push(s);save();cart=[];render();showInvoice(s.id);
 }
 function invoiceHtml(s){
@@ -210,24 +239,114 @@ function confirmBuy(){
   save();bcart=[];bsupplier='';render();toast('تم تسجيل الشراء وزاد المخزن');
 }
 
+/* ---------- Statements / carry-over / settlements ---------- */
+function dOnly(ts){return new Date(ts).toLocaleDateString('ar-EG',{year:'numeric',month:'long',day:'numeric'});}
+function dateInput(ts){var d=new Date(ts==null?Date.now():ts);return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate());}
+function parseDate(v){if(!/^\d{4}-\d{2}-\d{2}$/.test(v)||v>dateInput())return null;var d=new Date(v+'T00:00:00');return Number.isFinite(+d)&&dateInput(+d)===v?+d:null;}
+function stmtEntries(c){
+  var e=[];
+  if(c.openBal!==0)e.push({ts:c.openDate||0,kind:'open',label:'رصيد قديم من النوته',amt:c.openBal});
+  db.carryovers.forEach(function(z){if(z.customerId===c.id)e.push({ts:z.ts,kind:'open',amt:z.amount});});
+  db.sales.forEach(function(s){if(s.customerId===c.id&&s.due>0)e.push({ts:s.ts,kind:'sale',no:s.no,items:s.items,total:s.total,paid:s.paid,amt:s.due});});
+  db.payments.forEach(function(p){if(p.customerId===c.id)e.push({ts:p.ts,kind:'pay',label:'دفعة',amt:-p.amount});});
+  (db.settlements||[]).forEach(function(x){if(x.customerId===c.id)e.push({ts:x.ts,kind:'settle',note:x.note,amt:-x.before,before:x.before,received:x.received,writtenOff:x.amount});});
+  e.sort(function(a,b){return a.ts-b.ts;});
+  var run=0;e.forEach(function(x){run=r2(run+x.amt);x.run=run;});
+  return e;
+}
+function stmtHtml(c){
+  var e=stmtEntries(c),h='<h2>كشف حساب</h2><div class="nm" style="font-size:20px">'+esc(c.name)+'</div>'+
+   '<div class="total"><span>المستحق عليه</span><span>'+money(c.balance)+'</span></div>';
+  if(!e.length)h+='<div class="empty">مفيش حركات على الحساب</div>';
+  else h+=e.slice().reverse().map(function(x){
+    var line;
+    if(x.kind==='open')line='<div class="row sp"><b>'+(x.ts?'رصيد قديم (من النوته)':'فرق الرصيد من النسخة القديمة')+'</b><b style="color:#c62828">'+fmt(x.amt)+'</b></div>';
+    else if(x.kind==='pay')line='<div class="row sp"><b>دفعة</b><b style="color:#0f6b4f">'+fmt(-x.amt)+'</b></div>';
+    else if(x.kind==='settle')line='<div class="row sp"><b>تسوية'+(x.note?' · '+esc(x.note):'')+'</b><b style="color:#6b7a73">'+money(x.before)+'</b></div><div class="mut">اتحصّل '+money(x.received)+' · اتشطب '+money(x.writtenOff)+'</div>';
+    else line='<div class="row sp"><b>فاتورة رقم '+fmt(x.no)+'</b><b style="color:#c62828">'+fmt(x.amt)+'</b></div><div class="mut">'+x.items.map(function(i){return esc(i.name)+' × '+fmt(i.qty);}).join('، ')+'<br>الإجمالي '+money(x.total)+' · المدفوع وقت البيع '+money(x.paid)+'</div>';
+    return '<div class="item" style="box-shadow:none;border:1px solid var(--line)">'+line+'<div class="mut" style="margin-top:4px">'+(x.ts?dOnly(x.ts):'التاريخ غير مسجل')+' · الرصيد بعدها: <b>'+fmt(x.run)+'</b> ج</div></div>';
+  }).join('');
+  h+='<div style="height:12px"></div>';
+  h+='<button class="btn sec" data-act="custMenu" data-id="'+c.id+'">رجوع للزبون</button><div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>';
+  return h;
+}
+function settleSheet(c){
+  return '<h2>تسوية دين</h2><div class="nm" style="font-size:19px">'+esc(c.name)+'</div>'+
+   '<div class="total"><span>المستحق عليه</span><span>'+money(c.balance)+'</span></div>'+
+   '<label>المبلغ اللي اتحصّل (جنيه)</label><input id="stAmt" inputmode="decimal" value="0">'+
+   '<label>سبب التسوية</label><input id="stNote" placeholder="مثال: اتفاق مع الزبون">'+
+   '<div class="note" style="display:block;line-height:1.8">التسوية بتقفل الرصيد الحالي. اللي استلمته بيتسجل كمبلغ محصّل، والباقي بيتشطب. المبلغ الأصلي والتاريخ والسبب بيفضلوا في كشف الحساب.</div>'+
+   '<button class="btn" data-act="doSettle" data-id="'+c.id+'">تسجيل التسوية</button>'+
+   '<div style="height:8px"></div><button class="btn sec" data-act="custMenu" data-id="'+c.id+'">رجوع</button>';
+}
+var carry=[],carryDate=0;
+function carrySheet(){
+  var tot=carry.reduce(function(s,r){return s+r.amt;},0);
+  var h='<h2>ترحيل ديون من النوته</h2><div class="mut">اكتب اسم الزبون والمبلغ اللي عليه في النوته واضغط «ضيف». كرر لكل اللي في النوته، وبعدين «حفظ الكل». الأرصدة بتتسجل بتاريخ النوته، ومفيش فواتير وهمية.</div>'+
+   '<label>تاريخ النوته</label><input id="cvDate" type="date" value="'+dateInput(carryDate||Date.now())+'">'+
+   '<div class="grid2"><div><label>اسم الزبون</label><input id="cvName" placeholder="مثال: عم صابر"></div><div><label>المبلغ عليه (جنيه)</label><input id="cvAmt" inputmode="decimal" placeholder="0"></div></div>'+
+   '<div style="height:10px"></div><button class="btn" data-act="carryAdd">+ ضيف للقائمة</button>';
+  if(carry.length){
+    h+='<div class="sep"></div><div class="mut">'+fmt(carry.length)+' زبون · إجمالي '+money(tot)+'</div>';
+    h+=carry.map(function(r,i){return '<div class="item" style="box-shadow:none;border:1px solid var(--line)"><div class="row sp"><div class="nm">'+esc(r.name)+'<div class="mut">'+dOnly(r.date)+'</div></div><div class="row"><b>'+fmt(r.amt)+' ج</b><button class="btn red sm" data-act="carryDel" data-i="'+i+'">حذف</button></div></div></div>';}).join('');
+    h+='<div style="height:10px"></div><button class="btn" data-act="carrySave">حفظ الكل ('+fmt(carry.length)+')</button><div style="height:8px"></div>';
+  }
+  h+='<button class="btn sec" data-act="closeSheet">إغلاق</button>';
+  return h;
+}
+function carryAdd(){
+  var nm=val('cvName').trim(),a=r2(num(val('cvAmt')));
+  carryDate=parseDate(val('cvDate'));
+  if(!carryDate){toast('اختار تاريخ صحيح للدين');return;}
+  if(!nm){toast('اكتب اسم الزبون');return;}
+  if(a<=0){toast('اكتب المبلغ');return;}
+  if(carry.some(function(r){return r.name===nm;})){toast('الاسم موجود في القائمة. راجع المبلغ قبل الحفظ');return;}
+  var matches=db.customers.filter(function(c){return c.name.trim()===nm;});
+  if(matches.length>1){toast('أكتر من عميل بنفس الاسم. ميّز الأسماء الأول');return;}
+  if(matches.length===1&&!confirm('ضيف '+money(a)+' على حساب '+nm+' الموجود؟'))return;
+  carry.push({name:nm,amt:a,date:carryDate,cid:matches.length?matches[0].id:null});
+  openSheet(carrySheet());
+  var n=document.getElementById('cvName');if(n)n.focus();
+}
+function carrySave(){
+  if(!carry.length)return;
+  if(carry.some(function(r){return r.cid?!cust(r.cid):db.customers.some(function(c){return c.name.trim()===r.name;});})){toast('قائمة العملاء اتغيرت. راجع السطور قبل الحفظ');return;}
+  var added=0,merged=0;
+  carry.forEach(function(r){
+    var ex=r.cid?cust(r.cid):null;
+    if(ex){db.carryovers.push({id:uid(),customerId:ex.id,ts:r.date,amount:r.amt});merged++;}
+    else{db.customers.push({id:uid(),name:r.name,phone:'',openBal:r.amt,openDate:r.date,balance:r.amt});added++;}
+  });
+  carry=[];carryDate=0;save();closeSheet();render();
+  toast('اترحل '+fmt(added+merged)+' زبون'+(merged?' (منهم '+fmt(merged)+' كان موجود)':''));
+}
+
 /* ---------- Customers ---------- */
+function hasHistory(c){return !!c.openBal||stmtEntries(c).length>0||db.sales.some(function(x){return x.customerId===c.id;});}
+function hasSettle(id){return (db.settlements||[]).some(function(x){return x.customerId===id;});}
+function cBadge(c){
+  if(c.balance>0)return '<span class="badge debt">عليه '+money(c.balance)+'</span>';
+  if(hasSettle(c.id))return '<span class="badge set">مقفول بتسوية</span>';
+  return '<span class="badge">مسدد</span>';
+}
 function custList(){
   var s=q.customers.trim();
   if(!db.customers.length)return '<div class="empty">لسه مفيش عملاء.</div>';
   var l=db.customers.filter(function(c){return !s||c.name.indexOf(s)>-1||(c.phone||'').indexOf(s)>-1;});
-  return l.map(function(c){return '<div class="item" data-act="custMenu" data-id="'+c.id+'"><div class="row sp"><div class="nm">'+esc(c.name)+'</div>'+(c.balance>0?'<span class="badge debt">عليه '+money(c.balance)+'</span>':'<span class="badge">مسدد</span>')+'</div><div class="mut">'+esc(c.phone||'بدون رقم')+'</div></div>';}).join('')||'<div class="empty">مفيش نتيجة</div>';
+  return l.map(function(c){return '<div class="item" data-act="custMenu" data-id="'+c.id+'"><div class="row sp"><div class="nm">'+esc(c.name)+'</div>'+cBadge(c)+'</div><div class="mut">'+esc(c.phone||'بدون رقم')+(c.openBal>0?' · قديم '+fmt(c.openBal):'')+'</div></div>';}).join('')||'<div class="empty">مفيش نتيجة</div>';
 }
 function vCustomers(){
   var tot=db.customers.reduce(function(s,c){return s+c.balance;},0);
   return '<div class="stat wide neg" style="margin-bottom:12px"><span class="mut">إجمالي الديون عند العملاء</span><b>'+money(tot)+'</b></div>'+
-   '<button class="btn" data-act="newCust">+ إضافة عميل</button><div style="height:12px"></div>'+
+   '<div class="grid2"><button class="btn" data-act="newCust">+ إضافة عميل</button><button class="btn sec" data-act="carry">ترحيل ديون من النوته</button></div><div style="height:12px"></div>'+
    (db.customers.length?'<input class="search" id="sCust" placeholder="ابحث بالاسم أو الرقم" value="'+esc(q.customers)+'">':'')+'<div id="clist">'+custList()+'</div>';
 }
 function custForm(c){
-  var n=!c;c=c||{name:'',phone:'',balance:0};
+  var n=!c;c=c||{name:'',phone:'',openBal:'',openDate:Date.now()};
   return '<h2>'+(n?'عميل جديد':'تعديل العميل')+'</h2><label>الاسم</label><input id="cName" value="'+esc(c.name)+'">'+
    '<label>رقم الموبايل</label><input id="cPhone" inputmode="tel" value="'+esc(c.phone)+'" placeholder="01xxxxxxxxx">'+
-   '<label>'+(n?'دين قديم عليه (لو فيه)':'المبلغ المستحق عليه')+'</label><input id="cBal" inputmode="decimal" value="'+c.balance+'">'+
+   (n?'<label>دين قديم من النوتة (لو فيه)</label><input id="cBal" inputmode="decimal"><label>تاريخ الدين القديم</label><input id="cDate" type="date" value="'+dateInput()+'" max="'+dateInput()+'">':'')+
+   (n?'':'<div class="mut" style="margin-top:8px">المستحق عليه دلوقتي: '+money(c.balance)+' = الدين القديم + الآجل − الدفعات − التسويات</div>')+
    '<div style="height:14px"></div><button class="btn" data-act="saveCust" data-id="'+(c.id||'')+'">حفظ</button>'+
    (n?'':'<div style="height:10px"></div><button class="btn red" data-act="delCust" data-id="'+c.id+'">حذف العميل</button>')+
    '<div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إلغاء</button>';
@@ -236,11 +355,15 @@ function custMenu(id){
   var c=cust(id);
   var phone=(c.phone||'').replace(/\D/g,'');
   var wa=phone?('https://wa.me/'+(phone.charAt(0)==='0'?'2'+phone:phone)+'?text='+encodeURIComponent('أهلاً '+c.name+'، المبلغ المستحق عليك لدى '+(db.shop.name||'المحل')+' هو '+fmt(c.balance)+' جنيه. شكراً لك.')):'';
-  var pay=db.payments.filter(function(p){return p.customerId===id;}).slice(-4).reverse();
+  var pay=db.payments.filter(function(p){return p.customerId===id;}).slice(-3).reverse();
   return '<h2>'+esc(c.name)+'</h2><div class="mut">'+esc(c.phone||'بدون رقم')+'</div><div class="total"><span>المستحق عليه</span><span>'+money(c.balance)+'</span></div>'+
+   (c.openBal>0?'<div class="mut">منهم رصيد قديم من النوته: '+money(c.openBal)+' ('+(c.openDate?dOnly(c.openDate):'التاريخ غير مسجل')+')</div>':'')+
+   (hasSettle(id)?'<div class="mut" style="color:#55607a">فيه تسوية على الحساب — التفاصيل في كشف الحساب</div>':'')+
    '<label>تسجيل دفعة (جنيه)</label><input id="payAmt" inputmode="decimal" placeholder="المبلغ المدفوع">'+
    '<div style="height:10px"></div><button class="btn" data-act="doPay" data-id="'+id+'">تسجيل الدفعة</button>'+
-   (pay.length?'<div class="sep"></div><div class="mut">آخر الدفعات</div>'+pay.map(function(p){return '<div class="row sp mut"><span>'+dstr(p.ts)+'</span><b>'+money(p.amount)+'</b></div>';}).join(''):'')+
+   (pay.length?'<div class="sep"></div><div class="mut">آخر الدفعات</div>'+pay.map(function(p){return '<div class="row sp mut"><span>'+dOnly(p.ts)+'</span><b>'+money(p.amount)+'</b></div>';}).join(''):'')+
+   '<div style="height:10px"></div><button class="btn sec" data-act="stmt" data-id="'+id+'">كشف الحساب (كل الحركات)</button>'+
+   (c.balance>0?'<div style="height:8px"></div><button class="btn sec" data-act="settle" data-id="'+id+'">تسوية الدين</button>':'')+
    '<div style="height:10px"></div><div class="grid2">'+(wa&&c.balance>0?'<a class="btn sec" style="text-decoration:none;text-align:center" target="_blank" href="'+wa+'">تذكير واتساب</a>':'<span></span>')+'<button class="btn sec" data-act="editCust" data-id="'+id+'">تعديل البيانات</button></div>'+
    '<div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>';
 }
@@ -248,7 +371,7 @@ function doPay(id){
   var c=cust(id),a=r2(num(val('payAmt')));
   if(a<=0){toast('اكتب المبلغ');return;}
   if(a>c.balance){toast('المبلغ أكبر من المستحق ('+fmt(c.balance)+')');return;}
-  c.balance=r2(c.balance-a);db.payments.push({id:uid(),ts:Date.now(),customerId:id,amount:a});
+  db.payments.push({id:uid(),ts:Date.now(),customerId:id,amount:a});
   save();closeSheet();render();toast('تم تسجيل الدفعة');
 }
 
@@ -272,17 +395,91 @@ function vReport(){
   h+='<div class="card"><h2>منتجات قربت تخلص</h2>'+(low.length?low.map(function(p){return '<div class="row sp" style="margin-bottom:8px"><span>'+esc(p.name)+'</span><span class="badge '+(p.qty<=0?'out':'low')+'">'+(p.qty<=0?'خلصان':'باقي '+fmt(p.qty)+' '+esc(p.unit))+'</span></div>';}).join(''):'<div class="mut">كل المنتجات كميتها كويسة</div>')+'</div>';
   h+='<div class="card"><h2>إعدادات المحل</h2><label style="margin-top:0">اسم المحل (يظهر في الفاتورة)</label><input id="shopName" value="'+esc(db.shop.name)+'">'+
    '<label>رقم تليفون المحل</label><input id="shopPhone" inputmode="tel" value="'+esc(db.shop.phone)+'"><div style="height:10px"></div><button class="btn" data-act="saveShop">حفظ</button></div>';
-  h+='<div class="card"><h2>نسخة احتياطية</h2><div class="mut">بياناتك محفوظة على هذا الجهاز وهذا المتصفح فقط، ومفيش مزامنة تلقائية. لنقلها لموبايل أو كمبيوتر تاني: اضغط «حفظ نسخة»، ابعت الملف للجهاز التاني، وهناك اضغط «استرجاع نسخة».</div><div style="height:10px"></div><div class="grid2"><button class="btn sec" data-act="backup">حفظ نسخة</button><button class="btn sec" data-act="restore">استرجاع نسخة</button></div><input type="file" id="rfile" accept=".json,application/json" style="display:none"></div>';
+  h+='<div class="card"><h2>نسخة احتياطية</h2><div class="mut">بياناتك محفوظة على هذا الجهاز وهذا المتصفح فقط، ومفيش مزامنة تلقائية. النسخة ملف واحد فيه كل حاجة، تحفظه في درايف أو على الكمبيوتر، وترجع منه في أي وقت.</div><div class="total"><span>آخر تصدير</span><span>'+(getMeta().lastBackupAt?esc(dstr(getMeta().lastBackupAt)):'مفيش')+'</span></div><div class="grid2"><button class="btn sec" data-act="backup">حفظ نسخة</button><button class="btn sec" data-act="restore">استرجاع نسخة</button></div><input type="file" id="rfile" accept=".json,application/json" style="display:none"></div>';
   h+='</div>';
   return h;
 }
-function backup(){
-  var b=new Blob([JSON.stringify(db)],{type:'application/json'});var a=document.createElement('a');
-  a.href=URL.createObjectURL(b);a.download='daftar-backup-'+new Date().toISOString().slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove();
+function counts(d){return {products:d.products.length,sales:d.sales.length,customers:d.customers.length,purchases:d.purchases.length,payments:d.payments.length,settlements:(d.settlements||[]).length};}
+function debtsTotal(d){return d.customers.reduce(function(s,c){return s+(c.balance||0);},0);}
+function pad2(n){return (n<10?'0':'')+n;}
+function stamp(){var d=new Date();return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())+'-'+pad2(d.getHours())+pad2(d.getMinutes());}
+function backupName(){var nm=(db.shop.name||'').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,20);return 'daftar-elmahal'+(nm?'-'+nm:'')+'-backup-'+stamp()+'.json';}
+function backupPayload(){return {app:'daftar-elmahal',format:1,exportedAt:Date.now(),shopName:db.shop.name||'',counts:counts(db),data:db};}
+function backupText(){return JSON.stringify(backupPayload(),null,1);}
+function markBackup(){var m=getMeta();m.lastBackupAt=Date.now();saveMeta(m);}
+function shareOK(){try{var f=new File(['x'],'a.json',{type:'application/json'});return !!(navigator.canShare&&navigator.canShare({files:[f]}));}catch(e){return false;}}
+function downloadBackup(){
+  var txt=backupText(),name=backupName(),b=new Blob([txt],{type:'application/json'}),a=document.createElement('a');
+  a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},30000);
+  markBackup();closeSheet();render();toast('بدأ تنزيل النسخة. راجع ملفات التنزيل');
+}
+function shareBackup(){
+  var txt=backupText(),name=backupName();
+  try{
+    var f=new File([txt],name,{type:'application/json'});
+    if(navigator.canShare&&navigator.canShare({files:[f]})){
+      navigator.share({files:[f],title:'نسخة احتياطية - دفتر المحل'}).then(function(){markBackup();closeSheet();render();toast('تم تسليم الملف للمشاركة. تأكد من حفظه');}).catch(function(){});
+      return;
+    }
+  }catch(e){}
+  downloadBackup();
+}
+function backupSheet(){
+  var last=getMeta().lastBackupAt||0,c=counts(db);
+  return '<h2>حفظ نسخة احتياطية</h2>'+
+   '<div class="mut">النسخة فيها كل حاجة: المنتجات والمخزون، الفواتير، المشتريات، العملاء والديون والدفعات، وإعدادات المحل.</div>'+
+   '<div class="total"><span>آخر تصدير</span><span>'+(last?esc(dstr(last)):'مفيش')+'</span></div>'+
+   '<div class="mut">'+fmt(c.products)+' منتج · '+fmt(c.sales)+' فاتورة · '+fmt(c.customers)+' عميل · ديون '+money(debtsTotal(db))+'</div>'+
+   '<div style="height:14px"></div><button class="btn" data-act="doDownload">نزّل الملف على الموبايل</button>'+
+   (shareOK()?'<div style="height:10px"></div><button class="btn sec" data-act="doShare">مشاركة ملف النسخة</button>':'')+
+   '<div style="height:12px"></div><div class="mut" style="font-size:14px">اسم الملف:<br><bdi dir="ltr" style="display:inline-block;word-break:break-all">'+esc(backupName())+'</bdi><br>الملف فيه بيانات العملاء والديون من غير تشفير. ارفعه بنفسك على درايف خاص بيك أو احتفظ بيه على الكمبيوتر.</div>'+
+   '<div style="height:10px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>';
+}
+var pending=null;
+function validDb(d){
+  var obj=function(v){return v!==null&&typeof v==='object'&&!Array.isArray(v);};
+  var str=function(v){return typeof v==='string';};
+  var id=function(v){return str(v)&&/^[a-z0-9]{1,80}$/i.test(v);};
+  var finite=function(v){return Number.isFinite(v)&&Math.abs(v)<=1e14;};
+  var date=function(v){return Number.isSafeInteger(v)&&v>0&&v<8640000000000000;};
+  var records=function(list,valid){
+    var ids=new Set();return Array.isArray(list)&&list.every(function(r){if(!obj(r)||!id(r.id)||ids.has(r.id)||!valid(r))return false;ids.add(r.id);return true;});
+  };
+  var items=function(list,extra){return Array.isArray(list)&&list.every(function(i){return obj(i)&&id(i.pid)&&str(i.name)&&finite(i.qty)&&finite(i.cost)&&extra(i);});};
+  return obj(d)&&obj(d.shop)&&str(d.shop.name)&&str(d.shop.phone)&&
+   Number.isSafeInteger(d.seq)&&d.seq>0&&Number.isSafeInteger(d.pseq)&&d.pseq>0&&
+   records(d.products,function(p){return str(p.name)&&str(p.unit)&&[p.qty,p.buy,p.sell,p.min].every(finite);})&&
+   records(d.customers,function(c){return str(c.name)&&str(c.phone)&&finite(c.balance)&&c.balance>=0&&
+     (!Object.prototype.hasOwnProperty.call(c,'openBal')||(finite(c.openBal)&&(c.openDate===null||date(c.openDate))));})&&
+   records(d.sales,function(x){return Number.isSafeInteger(x.no)&&x.no>0&&x.no<d.seq&&date(x.ts)&&(x.customerId===null||id(x.customerId))&&str(x.customerName)&&[x.total,x.paid,x.due].every(finite)&&items(x.items,function(i){return str(i.unit)&&finite(i.price);});})&&
+   records(d.purchases,function(x){return date(x.ts)&&str(x.supplier)&&finite(x.total)&&items(x.items,function(){return true;});})&&
+   records(d.payments,function(x){return date(x.ts)&&id(x.customerId)&&finite(x.amount)&&x.amount>0;})&&
+   (d.carryovers===undefined||records(d.carryovers,function(x){return date(x.ts)&&id(x.customerId)&&finite(x.amount)&&x.amount>0;}))&&
+   (d.settlements===undefined||records(d.settlements,function(x){return date(x.ts)&&id(x.customerId)&&str(x.note)&&[x.before,x.received,x.amount].every(finite)&&x.received>=0&&x.amount>0&&x.before===r2(x.received+x.amount);}));
+}
+function parseBackup(txt){
+  var o=JSON.parse(txt), wrapped=o&&Object.prototype.hasOwnProperty.call(o,'data');
+  if(wrapped&&(o.app!=='daftar-elmahal'||o.format!==1))throw Error('unsupported format');
+  var d=wrapped?o.data:o;
+  if(!validDb(d))throw Error('invalid backup');
+  migrate(d);
+  if(!d.customers.every(function(c){return r2(c.openBal+creditDelta(d,c.id))===c.balance;}))throw Error('inconsistent balance');
+  return d;
+}
+function restorePreview(d,fname){
+  var c=counts(d),cur=counts(db);
+  var more=function(n){return '<br>'+fmt(n.purchases)+' عملية شراء · '+fmt(n.payments)+' دفعة · '+fmt(n.settlements)+' تسوية';};
+  return '<h2>استرجاع نسخة</h2><div class="mut">الملف:<br><bdi dir="ltr" class="backup-filename">'+esc(fname)+'</bdi></div>'+
+   '<div class="card" style="box-shadow:none;border:1px solid var(--line);margin-top:10px"><b>اللي في الملف</b><div class="mut" style="margin-top:6px">'+fmt(c.products)+' منتج · '+fmt(c.sales)+' فاتورة · '+fmt(c.customers)+' عميل · ديون '+money(debtsTotal(d))+more(c)+'</div></div>'+
+   '<div class="card" style="box-shadow:none;border:1px solid var(--line)"><b>اللي عندك دلوقتي (هيتشال)</b><div class="mut" style="margin-top:6px">'+fmt(cur.products)+' منتج · '+fmt(cur.sales)+' فاتورة · '+fmt(cur.customers)+' عميل · ديون '+money(debtsTotal(db))+more(cur)+'</div></div>'+
+   '<div class="note warn" style="display:block;line-height:1.8"><b>تحذير:</b> الاسترجاع بيمسح كل البيانات اللي عندك حالياً ويحط مكانها اللي في الملف. احفظ نسخة من بياناتك الحالية قبل الاسترجاع لو محتاجها.</div>'+
+   '<button class="btn red" data-act="doRestore">امسح الحالي واسترجع الملف</button>'+
+   '<div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إلغاء</button>';
 }
 
 /* ---------- Sheet ---------- */
-function openSheet(h){$('#sheetBody').innerHTML=h;$('#sheet').classList.remove('hidden');$('#sheetBody').scrollTop=0;}
+function openSheet(h){$('#toast').classList.add('hidden');$('#sheetBody').innerHTML=h;$('#sheet').classList.remove('hidden');$('#sheetBody').scrollTop=0;}
 function closeSheet(){$('#sheet').classList.add('hidden');$('#sheetBody').innerHTML='';}
 
 /* ---------- Events ---------- */
@@ -291,9 +488,9 @@ document.addEventListener('click',function(e){
   if(t.dataset.tab){tab=t.dataset.tab;render();window.scrollTo(0,0);return;}
   var a=t.dataset.act,id=t.dataset.id;
   switch(a){
-    case 'closeSheet':closeSheet();break;
-    case 'dataNote':openSheet('<h2>أين بياناتك؟</h2><div style="line-height:1.9">بياناتك (المنتجات والفواتير والعملاء) محفوظة <b>على هذا الجهاز وهذا المتصفح فقط</b>. مفيش سيرفر ومفيش مزامنة تلقائية.<br><br>لو غيّرت الموبايل أو مسحت بيانات المتصفح، البيانات بتضيع إلا لو حفظت نسخة احتياطية.<br><br><b>لنقل بياناتك لجهاز تاني (موبايل أو كمبيوتر):</b><br>١. من شاشة التقرير اضغط «حفظ نسخة».<br>٢. ابعت الملف للجهاز التاني (واتساب مثلاً).<br>٣. هناك افتح التطبيق واضغط «استرجاع نسخة» واختار الملف.</div><div style="height:14px"></div><button class="btn" data-act="goBackup">فتح النسخة الاحتياطية</button><div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>');break;
-    case 'goBackup':closeSheet();tab='report';render();window.scrollTo(0,0);break;
+    case 'closeSheet':pending=null;closeSheet();break;
+    case 'dataNote':openSheet('<h2>أين بياناتك؟</h2><div style="line-height:1.9">بياناتك (المنتجات والفواتير والعملاء والديون) محفوظة <b>على هذا الجهاز وهذا المتصفح فقط</b>. مفيش سيرفر ومفيش مزامنة تلقائية.<br><br>لو غيّرت الموبايل أو مسحت بيانات المتصفح، البيانات بتضيع إلا لو حفظت نسخة احتياطية.<br><br><b>النسخة الاحتياطية:</b> ملف واحد فيه كل حاجة. حفظه في درايف أو على الكمبيوتر، ويبقى معاك بره الموبايل.<br><br><b>ترجع بياناتك:</b><br>١. من شاشة التقرير اضغط «استرجاع نسخة».<br>٢. اختار الملف.<br>٣. راجع اللي في الملف واضغط تأكيد.<br><br>اعمل نسخة كل فترة قصيرة، مش لما الموبايل يضيع.</div><div style="height:14px"></div><button class="btn" data-act="goBackup">فتح النسخة الاحتياطية</button><div style="height:8px"></div><button class="btn sec" data-act="closeSheet">إغلاق</button>');break;
+    case 'goBackup':closeSheet();openSheet(backupSheet());break;
     case 'newProd':openSheet(prodForm());break;
     case 'editProd':openSheet(prodForm(prod(id)));break;
     case 'saveProd':saveProd(id);break;
@@ -314,24 +511,60 @@ document.addEventListener('click',function(e){
     case 'custMenu':openSheet(custMenu(id));break;
     case 'saveCust':
       var nm=val('cName').trim();if(!nm){toast('اكتب الاسم');return;}
-      var o={name:nm,phone:val('cPhone').trim(),balance:Math.max(0,r2(num(val('cBal'))))};
-      if(id){var c=cust(id);c.name=o.name;c.phone=o.phone;c.balance=o.balance;}else{o.id=uid();db.customers.push(o);}
+      var o={name:nm,phone:val('cPhone').trim(),openBal:Math.max(0,r2(num(val('cBal')))),openDate:parseDate(val('cDate'))};
+      if(id){var c=cust(id);c.name=o.name;c.phone=o.phone;}
+      else{if(o.openBal&&!o.openDate){toast('اختار تاريخ صحيح للدين');break;}o.id=uid();o.balance=o.openBal;db.customers.push(o);}
       save();closeSheet();render();toast('تم الحفظ');break;
-    case 'delCust':if(confirm('حذف هذا العميل؟')){db.customers=db.customers.filter(function(c){return c.id!==id;});save();closeSheet();render();}break;
+    case 'stmt':openSheet(stmtHtml(cust(id)));break;
+    case 'settle':openSheet(settleSheet(cust(id)));break;
+    case 'doSettle':
+      var cs=cust(id),raw=val('stAmt').trim(),amt=r2(num(raw)),nt=val('stNote').trim();
+      if(!cs)break;
+      if(!Number.isFinite(amt)||amt<0||!/^([0-9٠-٩۰-۹]+)([.,٫،][0-9٠-٩۰-۹]{1,2})?$/.test(raw)||!nt){toast('اكتب المبلغ المحصّل وسبب التسوية');break;}
+      if(amt>cs.balance){toast('المبلغ أكبر من المستحق ('+fmt(cs.balance)+')');break;}
+      var wo=r2(cs.balance-amt);
+      if(wo<=0){toast('لو اتحصّل المبلغ كله، سجّله كدفعة');break;}
+      if(!confirm('هيتقفل رصيد '+cs.name+' ('+money(cs.balance)+'). اتحصّل '+money(amt)+' وهيتشطب '+money(wo)+'. تأكد؟'))break;
+      db.settlements.push({id:uid(),ts:Date.now(),customerId:id,before:cs.balance,received:amt,amount:wo,note:nt});
+      save();openSheet(custMenu(id));render();toast('اتسجلت التسوية');break;
+    case 'carry':openSheet(carrySheet());break;
+    case 'carryAdd':carryAdd();break;
+    case 'carryDel':carry.splice(+t.dataset.i,1);openSheet(carrySheet());break;
+    case 'carrySave':carrySave();break;
+    case 'delCust':
+      var dc=cust(id);
+      if(dc&&dc.balance>0){toast('عليه '+fmt(dc.balance)+' جنيه — اعمل تسوية بدل الحذف');break;}
+      if(dc&&hasHistory(dc)){toast('الحذف غير متاح لعميل له حركات مسجلة');break;}
+      if(dc&&confirm('حذف هذا العميل؟')){db.customers=db.customers.filter(function(c){return c.id!==id;});save();closeSheet();render();}
+      break;
     case 'doPay':doPay(id);break;
     case 'saveShop':db.shop.name=val('shopName').trim();db.shop.phone=val('shopPhone').trim();save();render();toast('تم الحفظ');break;
-    case 'backup':backup();break;
-    case 'restore':$('#rfile').click();break;
+    case 'backup':openSheet(backupSheet());break;
+    case 'restore':if(cart.length||bcart.length||carry.length){if(!confirm('فيه شغل لسه ما اتحفظش. الاسترجاع هيلغيه. تكمّل؟'))break;}$('#rfile').click();break;
+    case 'doDownload':downloadBackup();break;
+    case 'doShare':shareBackup();break;
+    case 'doRestore':
+      if(pending){
+        try{localStorage.setItem(KEY,JSON.stringify(pending.d));}catch(e){toast('الاسترجاع ما تمش. بياناتك الحالية زي ما هي');break;}
+        db=pending.d;pending=null;cart=[];bcart=[];bsupplier='';carry=[];carryDate=0;
+        saveMeta({firstDataAt:Date.now()});closeSheet();render();toast('تم استرجاع البيانات');
+      }
+      break;
   }
 });
 document.addEventListener('change',function(e){
   var t=e.target;
-  if(t.id==='rfile'){var f=t.files[0];if(!f)return;var r=new FileReader();r.onload=function(){try{var d=JSON.parse(r.result);if(!d.products||!d.sales)throw 0;if(confirm('استرجاع النسخة هيمسح البيانات الحالية. متأكد؟')){db=d;save();render();toast('تم الاسترجاع');}}catch(x){toast('الملف غير صالح');}};r.readAsText(f);return;}
+  if(t.id==='rfile'){var f=t.files[0];if(!f)return;t.value='';pending=null;if(f.size>12*1024*1024){toast('حجم الملف كبير جداً');return;}var r=new FileReader();r.onerror=function(){toast('الملف ما اتقراش');};r.onload=function(){try{var d=parseBackup(r.result);pending={d:d,name:f.name};openSheet(restorePreview(d,f.name));}catch(x){toast('الملف مش نسخة صالحة');}t.value='';};r.readAsText(f);return;}
   var c=t.dataset.chg;if(!c)return;
   if(c==='cq')setQty(t.dataset.id,r2(num(t.value)));
   else if(c==='bPick'){if(t.value){bsupplier=val('bSup')||bsupplier;var p=prod(t.value);var ex=bcart.filter(function(l){return l.pid===p.id;})[0];if(!ex)bcart.push({pid:p.id,qty:1,cost:p.buy});render();}}
   else if(c==='bq'){bsupplier=val('bSup')||bsupplier;bcart[+t.dataset.i].qty=r2(num(t.value));render();}
   else if(c==='bc'){bsupplier=val('bSup')||bsupplier;bcart[+t.dataset.i].cost=r2(num(t.value));render();}
+});
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Enter')return;
+  if(e.target.id==='cvName'){var a=document.getElementById('cvAmt');if(a){a.focus();e.preventDefault();}}
+  else if(e.target.id==='cvAmt'){carryAdd();e.preventDefault();}
 });
 document.addEventListener('input',function(e){
   var t=e.target;
