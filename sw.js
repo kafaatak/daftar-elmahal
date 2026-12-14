@@ -1,6 +1,6 @@
 'use strict';
 const prefix = 'daftar-elmahal-shell-';
-const version = prefix + '2026-12-14-1';
+const version = prefix + '2026-12-14-2';
 const base = self.registration.scope;
 const shell = ['index.html','style.css','app.js','manifest.json'].map(name => new URL(name, base).href);
 self.addEventListener('install', event => {
